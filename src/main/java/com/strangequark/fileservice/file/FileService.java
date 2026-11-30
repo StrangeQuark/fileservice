@@ -27,6 +27,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.*;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -120,7 +122,7 @@ public class FileService {
 
     private CollectionUser getRequestingUser(Collection collection) {
         return collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
     }
 
     private void validateCollectionAccess(Collection collection) {
@@ -136,12 +138,12 @@ public class FileService {
         if(requestingUser.getRole() != CollectionUserRole.OWNER
                 && requestingUser.getRole() != CollectionUserRole.MANAGER
                 && requestingUser.getRole() != CollectionUserRole.READ_WRITE)
-            throw new RuntimeException("Only collection users with OWNER, MANAGER, or READWRITE roles can modify files");
+            throw new AccessDeniedException("Only collection users with OWNER, MANAGER, or READWRITE roles can modify files");
     }
 
     private void validateCollectionOwner(Collection collection) {
         if(authserviceIntegration && getRequestingUser(collection).getRole() != CollectionUserRole.OWNER)
-            throw new RuntimeException("Only collection OWNERs can delete collections.");
+            throw new AccessDeniedException("Only collection OWNERs can delete collections.");
     }
 
     private String getUserId() {
@@ -171,8 +173,11 @@ public class FileService {
         LOGGER.debug("Attempting to get all files");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection not found when getting all files"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found when getting all files"));
             validateCollectionAccess(collection);
 
             List<Metadata> filesMetadata = metadataRepository.findByCollectionId(collection.getId());
@@ -185,10 +190,22 @@ public class FileService {
 
             LOGGER.debug("All files successfully retrieved");
             return ResponseEntity.ok(files);
-        } catch (RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
             LOGGER.error("Failed to get all files: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(401).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to get all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to get all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get all files"));
         }
     }
 
@@ -197,8 +214,13 @@ public class FileService {
         LOGGER.info("Attempting to delete file");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(fileName == null || fileName.isBlank())
+                throw new IllegalArgumentException("File name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection not found when deleting file"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found when deleting file"));
 
             validateCollectionWriteAccess(collection);
             Optional<Metadata> metadata = metadataRepository.findByCollectionIdAndFileName(collection.getId(), fileName);
@@ -228,14 +250,22 @@ public class FileService {
 
             LOGGER.info("File deletion successfully queued");
             return ResponseEntity.ok("File deletion successfully queued");
-        } catch (NoSuchElementException ex) {
-            LOGGER.error("File does not exist: " + ex.getMessage());
-            LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(404).body("File does not exist");
-        } catch (RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
             LOGGER.error("Failed to delete file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(401).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to delete file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(ex.getMessage());
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to delete file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to delete file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to delete file"));
         }
     }
 
@@ -243,16 +273,23 @@ public class FileService {
     public ResponseEntity<StreamingResponseBody> downloadFile(String collectionName, String fileName) {
         LOGGER.info("Attempting to download file");
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(fileName == null || fileName.isBlank())
+                throw new IllegalArgumentException("File name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
             validateCollectionAccess(collection);
 
-            Metadata metadata = metadataRepository.findByCollectionIdAndFileName(collection.getId(), fileName).get();
+            Metadata metadata = metadataRepository.findByCollectionIdAndFileName(collection.getId(), fileName)
+                    .orElseThrow(() -> new NoSuchElementException("File not found"));
             StreamingResponseBody stream = traceUtility.wrapStream(outputStream -> {
                 try {
                     writeDecryptedFile(metadata, outputStream);
                 } catch(Exception ex) {
                     LOGGER.error("Failed to decrypt file: " + ex.getMessage());
+                    LOGGER.debug("Stack trace: ", ex);
                     throw new IOException("File download failed", ex);
                 }
             });
@@ -271,12 +308,19 @@ public class FileService {
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)
                     .contentLength(metadata.getFileSize())
                     .body(stream);
-        } catch (NoSuchElementException ex) {
-            LOGGER.error("File not found: " + ex.getMessage());
+        } catch(AccessDeniedException ex) {
+            LOGGER.error("Failed to download file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).build();
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to download file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(404).build();
-        }
-        catch (Exception ex) {
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to download file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).build();
+        } catch(Exception ex) {
             LOGGER.error("Failed to download file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(500).build();
@@ -287,15 +331,14 @@ public class FileService {
     public ResponseEntity<StreamingResponseBody> downloadAllFiles(String collectionName) {
         LOGGER.info("Attempting to download all files");
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
             validateCollectionAccess(collection);
 
             List<Metadata> metadata = collection.getMetadataList();
-
-            if(metadata.isEmpty()) {
-                return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-            }
 
             List<String> zipEntryNames = new ArrayList<>();
             Set<String> usedZipEntryNames = new HashSet<>();
@@ -334,10 +377,22 @@ public class FileService {
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + collectionName + ".zip\"")
                     .contentType(MediaType.parseMediaType("application/zip"))
                     .body(stream);
-        } catch (Exception ex) {
+        } catch(AccessDeniedException ex) {
             LOGGER.error("Failed to download all files: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
+            return ResponseEntity.status(403).build();
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to download all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).build();
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to download all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).build();
+        } catch(Exception ex) {
+            LOGGER.error("Failed to download all files: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).build();
         }
     }
 
@@ -346,12 +401,17 @@ public class FileService {
         LOGGER.info("Attempting to stream file");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(fileName == null || fileName.isBlank())
+                throw new IllegalArgumentException("File name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Unable to locate collection when streaming file"));
+                    .orElseThrow(() -> new NoSuchElementException("Unable to locate collection when streaming file"));
             validateCollectionAccess(collection);
 
             Metadata metadata = metadataRepository.findByCollectionIdAndFileName(collection.getId(), fileName)
-                    .orElseThrow(() -> new RuntimeException("File not found"));
+                    .orElseThrow(() -> new NoSuchElementException("File not found"));
 
             long fileSize = metadata.getFileSize();
             RegionRequest regionRequest;
@@ -389,10 +449,22 @@ public class FileService {
 
             return responseBuilder.body(decryptedChunk);
 
-        } catch (Exception ex) {
+        } catch(AccessDeniedException ex) {
             LOGGER.error("Failed to stream file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(new byte[0]);
+            return ResponseEntity.status(403).body(new byte[0]);
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to stream file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new byte[0]);
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to stream file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new byte[0]);
+        } catch(Exception ex) {
+            LOGGER.error("Failed to stream file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new byte[0]);
         }
     }
 
@@ -401,13 +473,19 @@ public class FileService {
         LOGGER.info("Attempting to upload file");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(file == null || file.getOriginalFilename() == null || file.getOriginalFilename().isBlank())
+                throw new IllegalArgumentException("File name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
+
+            validateCollectionWriteAccess(collection);
 
             if(metadataRepository.findByCollectionIdAndFileName(collection.getId(), file.getOriginalFilename()).isPresent())
                 return ResponseEntity.status(409).body(new ErrorResponse("File name already exists in collection"));
 
-            validateCollectionWriteAccess(collection);
             String fileUUID = UUID.randomUUID().toString();
             String originalName = file.getOriginalFilename();
 
@@ -467,12 +545,27 @@ public class FileService {
             } finally {
                 Files.deleteIfExists(temporaryFile);
             }
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to upload file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to upload file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to upload file: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
         } catch(DataIntegrityViolationException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to upload file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(409).body(new ErrorResponse("File name already exists in collection"));
-        } catch (Exception ex) {
+        } catch(Exception ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to upload file: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
@@ -485,6 +578,9 @@ public class FileService {
         LOGGER.info("Attempting to create new collection");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             if(collectionRepository.findByName(collectionName).isPresent())
                 return ResponseEntity.status(409).body(new ErrorResponse("Collection with this name already exists"));
 
@@ -502,10 +598,14 @@ public class FileService {
 
             LOGGER.info("New collection successfully created");
             return ResponseEntity.ok("New collection successfully created");
-        } catch(RuntimeException ex) {
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to create new collection: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to create new collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to create new collection"));
         }
     }
 
@@ -523,7 +623,7 @@ public class FileService {
         } catch(Exception ex) {
             LOGGER.error("Failed to get all collections: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get all collections"));
         }
     }
 
@@ -532,8 +632,11 @@ public class FileService {
         LOGGER.info("Attempting to delete collection and all associated files");
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             Collection collection = collectionRepository.findByNameForUpdate(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Unable to locate collection when attempting to delete"));
+                    .orElseThrow(() -> new NoSuchElementException("Unable to locate collection when attempting to delete"));
 
             validateCollectionOwner(collection);
             deleteCollectionAndFiles(collection);
@@ -546,11 +649,26 @@ public class FileService {
 
             LOGGER.info("Collection successfully deleted");
             return ResponseEntity.ok("Collection and children files successfully deleted");
-        } catch (RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to delete collection: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to delete collection"));
         }
     }
     @Transactional(readOnly = true)
@@ -561,17 +679,32 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection with this name does not exist"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection with this name does not exist"));
 
             CollectionUser requestingUser = collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                    .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
 
             return ResponseEntity.ok(requestingUser.getRole());
-        } catch(RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            LOGGER.error("Failed to get current user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to get current user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to get current user role: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get current user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get current user role"));
         }
     }
 
@@ -583,20 +716,35 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+
             Collection collection = collectionRepository.findByName(collectionName)
-                    .orElseThrow(() -> new RuntimeException("Collection with this name does not exist"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection with this name does not exist"));
 
             collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                    .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
 
             List<CollectionUser> users = collectionUserRepository.findAllByCollectionId(collection.getId());
 
             LOGGER.debug("User list retrieval successful");
             return ResponseEntity.ok(users);
-        } catch(RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            LOGGER.error("Failed to get users by collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to get users by collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to get users by collection: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get users by collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get users by collection"));
         }
     }
 
@@ -617,35 +765,42 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionUserRequest.getCollectionName() == null || collectionUserRequest.getCollectionName().isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(collectionUserRequest.getUsername() == null || collectionUserRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username is required");
+            if(collectionUserRequest.getRole() == null)
+                throw new IllegalArgumentException("Collection role is required");
+
             Collection collection = collectionRepository.findByNameForUpdate(collectionUserRequest.getCollectionName())
-                    .orElseThrow(() -> new RuntimeException("Collection with this name does not exist"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection with this name does not exist"));
 
             CollectionUser requestingUser = collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                    .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
 
             // Ensure that the request user has the OWNER or MANAGER role
             if (requestingUser.getRole() != CollectionUserRole.OWNER && requestingUser.getRole() != CollectionUserRole.MANAGER) {
-                throw new RuntimeException("Only collection users with OWNER or MANAGER roles can update user roles");
+                throw new AccessDeniedException("Only collection users with OWNER or MANAGER roles can update user roles");
             }
 
             // Ensure only OWNER users can promote other users to OWNER
             if (collectionUserRequest.getRole() == CollectionUserRole.OWNER && requestingUser.getRole() != CollectionUserRole.OWNER) {
-                throw new RuntimeException("Only OWNERs can promote other users to OWNER");
+                throw new AccessDeniedException("Only OWNERs can promote other users to OWNER");
             }
 
             // Ensure the target user exists
             String userIdStr = authUtility.getUserId(collectionUserRequest.getUsername());
             if (userIdStr == null) {
-                throw new RuntimeException("Unable to retrieve user id");
+                throw new NoSuchElementException("Unable to retrieve user id");
             }
             UUID userId = UUID.fromString(userIdStr);
 
             CollectionUser targetUser = collectionUserRepository.findByUserIdAndCollectionId(userId, collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Target user is not part of this collection"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user is not part of this collection"));
 
             // If the target user is OWNER, requesting user must also be OWNER
             if(targetUser.getRole() == CollectionUserRole.OWNER && requestingUser.getRole() != CollectionUserRole.OWNER) {
-                throw new RuntimeException("Only OWNERs can change the roles of other OWNERs");
+                throw new AccessDeniedException("Only OWNERs can change the roles of other OWNERs");
             }
 
             // If the target user has an OWNER role, we must ensure that we're not removing the last OWNER from the collection
@@ -655,7 +810,7 @@ public class FileService {
                         .count();
 
                 if (ownerCount <= 1) {
-                    throw new RuntimeException("Cannot remove the last OWNER from the collection.");
+                    throw new IllegalArgumentException("Cannot remove the last OWNER from the collection.");
                 }
             }
 
@@ -672,11 +827,31 @@ public class FileService {
 
             LOGGER.info("User role successfully updated");
             return ResponseEntity.ok("User role successfully updated");
-        } catch (Exception ex) {
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to update user role: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("Unable to retrieve user information from Auth service"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to update user role"));
         }
     }
 
@@ -688,25 +863,32 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionUserRequest.getCollectionName() == null || collectionUserRequest.getCollectionName().isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(collectionUserRequest.getUsername() == null || collectionUserRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username is required");
+            if(collectionUserRequest.getRole() == null)
+                throw new IllegalArgumentException("Collection role is required");
+
             Collection collection = collectionRepository.findByNameForUpdate(collectionUserRequest.getCollectionName())
-                    .orElseThrow(() -> new RuntimeException("Collection with this name does not exist"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection with this name does not exist"));
 
             CollectionUser requestingUser = collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                    .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
 
             // Ensure that the request user has access to this collection and has the OWNER or MANAGER role
             if (requestingUser.getRole() != CollectionUserRole.OWNER && requestingUser.getRole() != CollectionUserRole.MANAGER) {
-                throw new RuntimeException("Only collection OWNERs and MANAGERs can add new users.");
+                throw new AccessDeniedException("Only collection OWNERs and MANAGERs can add new users.");
             }
 
             if (collectionUserRequest.getRole() == CollectionUserRole.OWNER && requestingUser.getRole() != CollectionUserRole.OWNER) {
-                throw new RuntimeException("Only OWNERs can promote other users to OWNER");
+                throw new AccessDeniedException("Only OWNERs can promote other users to OWNER");
             }
 
             // Ensure the target user exists
             String userIdStr = authUtility.getUserId(collectionUserRequest.getUsername());
             if (userIdStr == null) {
-                throw new RuntimeException("Unable to retrieve user id");
+                throw new NoSuchElementException("Unable to retrieve user id");
             }
             UUID userId = UUID.fromString(userIdStr);
 
@@ -726,11 +908,31 @@ public class FileService {
 
             LOGGER.info("User successfully added to collection");
             return ResponseEntity.ok("User successfully added to collection");
-        } catch(RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add user to collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add user to collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to add user to collection: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add user to collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("Unable to retrieve user information from Auth service"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add user to collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to add user to collection"));
         }
     }
 
@@ -742,27 +944,32 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionUserRequest.getCollectionName() == null || collectionUserRequest.getCollectionName().isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            if(collectionUserRequest.getUsername() == null || collectionUserRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username is required");
+
             Collection collection = collectionRepository.findByNameForUpdate(collectionUserRequest.getCollectionName())
-                    .orElseThrow(() -> new RuntimeException("Collection with this name does not exist"));
+                    .orElseThrow(() -> new NoSuchElementException("Collection with this name does not exist"));
 
             CollectionUser requestingUser = collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Requesting user does not have access to this collection"));
+                    .orElseThrow(() -> new AccessDeniedException("Requesting user does not have access to this collection"));
 
             // Ensure the target user exists
             String userIdStr = authUtility.getUserId(collectionUserRequest.getUsername());
             if (userIdStr == null) {
-                throw new RuntimeException("Unable to retrieve user id");
+                throw new NoSuchElementException("Unable to retrieve user id");
             }
             UUID userId = UUID.fromString(userIdStr);
 
             CollectionUser targetUser = collectionUserRepository.findByUserIdAndCollectionId(userId, collection.getId())
-                    .orElseThrow(() -> new RuntimeException("Target user is not part of this collection"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user is not part of this collection"));
 
             // Check if the requesting user is either attempting to remove self or is an OWNER or MANAGER
             if(!requestingUser.getUserId().equals(targetUser.getUserId())
                     && requestingUser.getRole() != CollectionUserRole.OWNER
                     && requestingUser.getRole() != CollectionUserRole.MANAGER) {
-                throw new RuntimeException("Only OWNERs and MANAGERs can remove others");
+                throw new AccessDeniedException("Only OWNERs and MANAGERs can remove others");
             }
 
             // If the target user has an OWNER role, we must ensure that we're not removing the last OWNER from the collection
@@ -772,7 +979,7 @@ public class FileService {
                         .count();
 
                 if (ownerCount <= 1) {
-                    throw new RuntimeException("Cannot remove the last OWNER from the collection.");
+                    throw new IllegalArgumentException("Cannot remove the last OWNER from the collection.");
                 }
             }
 
@@ -786,11 +993,31 @@ public class FileService {
 
             LOGGER.info("User successfully deleted from collection");
             return ResponseEntity.ok("User successfully deleted from collection");
-        } catch(RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to delete user from collection: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("Unable to retrieve user information from Auth service"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from collection: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to delete user from collection"));
         }
     }
 
@@ -802,43 +1029,49 @@ public class FileService {
             return authServiceNotEnabled();
 
         try {
+            if(collectionUserRequest.getUsername() == null || collectionUserRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username is required");
+
             // Ensure the target user exists
             String userIdStr = authUtility.getUserId(collectionUserRequest.getUsername());
             if (userIdStr == null) {
-                throw new RuntimeException("Unable to retrieve user id");
+                throw new NoSuchElementException("Unable to retrieve user id");
             }
             UUID userId = UUID.fromString(userIdStr);
 
             List<Collection> collections = collectionUserRepository.findCollectionsByUserIdForUpdate(userId);
 
             List<Map<String, String>> errors = new ArrayList<>();
+            int errorStatus = 400;
             List<Collection> collectionsToDelete = new ArrayList<>();
 
             // First run through each collection to verify user is being properly removed
             for(Collection collection : collections) {
                 CollectionUser requestingUser = collectionUserRepository.findByUserIdAndCollectionId(UUID.fromString(jwtUtility.extractId()), collection.getId())
-                        .orElseGet(() -> {
-                            errors.add(Map.of(collection.getName(), "Requesting user does not have access to this collection"));
-                            return null;
-                        });
+                        .orElse(null);
 
-                if(requestingUser == null)
+                if(requestingUser == null) {
+                    errors.add(Map.of(collection.getName(), "Requesting user does not have access to this collection"));
+                    errorStatus = 403;
                     continue;
+                }
 
                 CollectionUser targetUser = collectionUserRepository.findByUserIdAndCollectionId(userId, collection.getId())
-                        .orElseGet(() -> {
-                            errors.add(Map.of(collection.getName(), "Target user is not part of this collection"));
-                            return null;
-                        });
+                        .orElse(null);
 
-                if(targetUser == null)
+                if(targetUser == null) {
+                    errors.add(Map.of(collection.getName(), "Target user is not part of this collection"));
+                    if(errorStatus != 403)
+                        errorStatus = 404;
                     continue;
+                }
 
                 // Check if the requesting user is either attempting to remove self or is an OWNER or MANAGER
                 if(!requestingUser.getUserId().equals(targetUser.getUserId())
                         && requestingUser.getRole() != CollectionUserRole.OWNER
                         && requestingUser.getRole() != CollectionUserRole.MANAGER) {
                     errors.add(Map.of(collection.getName(), "Only OWNERs and MANAGERs can remove others"));
+                    errorStatus = 403;
                     continue;
                 }
 
@@ -861,7 +1094,7 @@ public class FileService {
             // If there were errors, return
             if(!errors.isEmpty()) {
                 LOGGER.error("Error when trying to remove user from all collections");
-                return ResponseEntity.status(400).body(errors);
+                return ResponseEntity.status(errorStatus).body(errors);
             }
 
             for(Collection collection : collectionsToDelete)
@@ -880,11 +1113,31 @@ public class FileService {
 
             LOGGER.info("User successfully deleted from all collections");
             return ResponseEntity.ok("User successfully deleted from all collections");
-        } catch(RuntimeException ex) {
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from all collections: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from all collections: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to delete user from all collections: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from all collections: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("Unable to retrieve user information from Auth service"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user from all collections: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to delete user from all collections"));
         }
     }
 

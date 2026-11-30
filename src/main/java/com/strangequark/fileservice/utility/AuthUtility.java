@@ -7,10 +7,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.UUID;
 
 @Service
 public class AuthUtility {
@@ -41,26 +44,29 @@ public class AuthUtility {
                     String.class
             );
 
+            if(response == null)
+                throw new RestClientException("Auth service returned an empty authentication response");
+
             response = response.replace("\"", "");
             response = response.replace("}", "");
 
             if(!response.contains("jwtToken"))
-                throw new RuntimeException("jwtToken not found in authentication response");
+                throw new RestClientException("jwtToken not found in authentication response");
 
             LOGGER.debug("Service account authentication success");
             return response.substring(response.indexOf("jwtToken:") + 9).trim();
         } catch (RestClientException ex) {
             LOGGER.error("Failed to authenticate service account in auth utility: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return null;
+            throw ex;
         }
     }
 
     public String getUserId(String username) {
-        try {
-            LOGGER.debug("Attempting to get user id");
+        LOGGER.debug("Attempting to get user id");
+        String accessToken = authenticateServiceAccount();
 
-            String accessToken = authenticateServiceAccount();
+        try {
 
             Map<String, String> requestBody = new HashMap<>();
             requestBody.put("username", username);
@@ -80,17 +86,24 @@ public class AuthUtility {
 
             String response = responseEntity.getBody();
 
-            if (response == null) {
-                LOGGER.error("getUserId response is null");
-                return null;
-            }
+            if(response == null || response.isBlank())
+                throw new RestClientException("Auth service returned an empty user id");
 
-            LOGGER.debug("User id retrieval success");
-            return response.replace("\"", "").trim();
+            try {
+                String userId = UUID.fromString(response.replace("\"", "").trim()).toString();
+                LOGGER.debug("User id retrieval success");
+                return userId;
+            } catch(IllegalArgumentException ex) {
+                throw new RestClientException("Auth service returned an invalid user id", ex);
+            }
+        } catch(HttpClientErrorException.NotFound ex) {
+            LOGGER.error("User not found in Auth service: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            throw new NoSuchElementException("User not found");
         } catch (RestClientException ex) {
             LOGGER.error("Failed to get user id in auth utility: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return null;
+            throw ex;
         }
     }
 
