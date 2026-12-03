@@ -1,6 +1,8 @@
 package com.strangequark.fileservice.metadata;
 
 import com.fasterxml.jackson.annotation.JsonBackReference;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.strangequark.fileservice.folder.Folder;
 import com.strangequark.fileservice.collection.Collection;
 import com.strangequark.fileservice.utility.LocalDateTimeEncryptDecryptConverter;
 import com.strangequark.fileservice.utility.LongEncryptDecryptConverter;
@@ -13,6 +15,8 @@ import java.util.UUID;
 @Entity
 @Table(name = "metadata", uniqueConstraints = {
         @UniqueConstraint(columnNames = {"collection_id", "file_name"})
+}, indexes = {
+        @Index(name = "metadata_collection_folder_idx", columnList = "collection_id,folder_id")
 })
 public class Metadata {
 
@@ -39,9 +43,22 @@ public class Metadata {
     @JsonBackReference
     private Collection collection;
 
-    @Column(name = "file_name", nullable = false)
+    @Column(name = "file_name", nullable = false, length = 2048)
     @Convert(converter = StringEncryptDecryptConverter.class)
     private String fileName;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "folder_id")
+    @JsonIgnore
+    private Folder folder;
+
+    public Folder getFolder() {
+        return folder;
+    }
+
+    public void setFolder(Folder folder) {
+        this.folder = folder;
+    }
 
     @Convert(converter = StringEncryptDecryptConverter.class)
     @Column(nullable = false)

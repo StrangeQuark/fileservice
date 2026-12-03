@@ -184,8 +184,8 @@ public class FileServiceTest extends BaseServiceTest {
                 fileNames.add(entry.getName());
         }
 
-        Assertions.assertTrue(fileNames.contains("file.txt"));
-        Assertions.assertTrue(fileNames.contains("file (1).txt"));
+        Assertions.assertTrue(fileNames.contains("folder-one/file.txt"));
+        Assertions.assertTrue(fileNames.contains("folder-two/file.txt"));
     }
 
     @Test
