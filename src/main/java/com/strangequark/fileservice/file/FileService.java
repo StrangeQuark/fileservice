@@ -1,6 +1,8 @@
 package com.strangequark.fileservice.file;
 
 import com.strangequark.fileservice.collection.*;
+import com.strangequark.fileservice.folder.Folder;
+import com.strangequark.fileservice.folder.FolderRepository;
 import com.strangequark.fileservice.collection.Collection;
 import com.strangequark.fileservice.collectionuser.CollectionUser;
 import com.strangequark.fileservice.collectionuser.CollectionUserRepository;
@@ -68,6 +70,9 @@ public class FileService {
     private boolean authserviceIntegration;
     @Value("${telemetryservice.integration}")
     private boolean telemetryserviceIntegration;
+
+    @Autowired
+    private FolderRepository folderRepository;
 
     private final MetadataRepository metadataRepository;
     private final CollectionRepository collectionRepository;
@@ -219,7 +224,7 @@ public class FileService {
             if(fileName == null || fileName.isBlank())
                 throw new IllegalArgumentException("File name is required");
 
-            Collection collection = collectionRepository.findByName(collectionName)
+            Collection collection = collectionRepository.findByNameForUpdate(collectionName)
                     .orElseThrow(() -> new NoSuchElementException("Collection not found when deleting file"));
 
             validateCollectionWriteAccess(collection);
@@ -304,7 +309,8 @@ public class FileService {
 
             LOGGER.info("File successfully sent to user");
             return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename(fileName.substring(fileName.lastIndexOf("/") + 1), StandardCharsets.UTF_8).build().toString())
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)
                     .contentLength(metadata.getFileSize())
                     .body(stream);
@@ -329,6 +335,11 @@ public class FileService {
 
     @Transactional(readOnly = true)
     public ResponseEntity<StreamingResponseBody> downloadAllFiles(String collectionName) {
+        return downloadAllFiles(collectionName, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ResponseEntity<StreamingResponseBody> downloadAllFiles(String collectionName, String folderPath) {
         LOGGER.info("Attempting to download all files");
         try {
             if(collectionName == null || collectionName.isBlank())
@@ -338,16 +349,40 @@ public class FileService {
                     .orElseThrow(() -> new NoSuchElementException("Collection not found"));
             validateCollectionAccess(collection);
 
-            List<Metadata> metadata = collection.getMetadataList();
+            Folder folder = resolveFolder(collection, folderPath);
+            List<Metadata> metadata = new ArrayList<>();
+            List<String> folderPaths = new ArrayList<>();
+            if(folder == null) {
+                metadata.addAll(collection.getMetadataList());
+                for(Folder collectionFolder : folderRepository.findByCollectionId(collection.getId()))
+                    folderPaths.add(collectionFolder.getPath());
+            } else {
+                collectFolderDownload(collection, folder, metadata, folderPaths);
+            }
 
+            String archiveName = collectionName;
+            String parentPrefix = "";
+            if(folder != null) {
+                String path = validateFilePath(folder.getPath());
+                int separator = path.lastIndexOf("/");
+                archiveName = path.substring(separator + 1);
+                parentPrefix = path.substring(0, separator + 1);
+            }
+            String zipPrefix = parentPrefix;
+            List<String> zipFolderPaths = folderPaths.stream()
+                    .map(path -> validateFilePath(path).substring(zipPrefix.length()) + "/").toList();
             List<String> zipEntryNames = new ArrayList<>();
             Set<String> usedZipEntryNames = new HashSet<>();
 
             for(Metadata metadataItem : metadata)
-                zipEntryNames.add(getZipEntryName(metadataItem.getFileName(), usedZipEntryNames));
+                zipEntryNames.add(getZipEntryName(metadataItem.getFileName(), usedZipEntryNames).substring(zipPrefix.length()));
 
             StreamingResponseBody stream = traceUtility.wrapStream(outputStream -> {
                 try(ZipOutputStream zip = new ZipOutputStream(outputStream)) {
+                    for(String zipFolderPath : zipFolderPaths) {
+                        zip.putNextEntry(new ZipEntry(zipFolderPath));
+                        zip.closeEntry();
+                    }
                     for (int i = 0; i < metadata.size(); i++) {
                         Metadata metadataItem = metadata.get(i);
                         ZipEntry entry = new ZipEntry(zipEntryNames.get(i));
@@ -374,7 +409,8 @@ public class FileService {
 
             LOGGER.info("All files successfully sent to user");
             return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + collectionName + ".zip\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename(archiveName + ".zip", StandardCharsets.UTF_8).build().toString())
                     .contentType(MediaType.parseMediaType("application/zip"))
                     .body(stream);
         } catch(AccessDeniedException ex) {
@@ -470,6 +506,11 @@ public class FileService {
 
     @Transactional(readOnly = false)
     public ResponseEntity<?> uploadFile(MultipartFile file, String collectionName) {
+        return uploadFile(file, collectionName, null);
+    }
+
+    @Transactional(readOnly = false)
+    public ResponseEntity<?> uploadFile(MultipartFile file, String collectionName, String relativePath) {
         LOGGER.info("Attempting to upload file");
 
         try {
@@ -483,11 +524,13 @@ public class FileService {
 
             validateCollectionWriteAccess(collection);
 
-            if(metadataRepository.findByCollectionIdAndFileName(collection.getId(), file.getOriginalFilename()).isPresent())
+            String filePath = validateFilePath(relativePath == null ? file.getOriginalFilename() : relativePath);
+            if(metadataRepository.findByCollectionIdAndFileName(collection.getId(), filePath).isPresent()
+                    || folderRepository.findByCollectionIdAndPath(collection.getId(), filePath).isPresent())
                 return ResponseEntity.status(409).body(new ErrorResponse("File name already exists in collection"));
 
             String fileUUID = UUID.randomUUID().toString();
-            String originalName = file.getOriginalFilename();
+            String originalName = filePath.substring(filePath.lastIndexOf("/") + 1);
 
             String fileExtension = "";
             if (originalName != null && originalName.contains(".")) {
@@ -514,7 +557,7 @@ public class FileService {
 
                 Metadata metadata = new Metadata(
                         collection,
-                        file.getOriginalFilename(),
+                        filePath,
                         storedFileName,
                         file.getContentType(),
                         file.getSize(),
@@ -524,6 +567,14 @@ public class FileService {
 
                 s3FileStorage.store(storedFileName, temporaryFile);
                 stored = true;
+                collection = collectionRepository.findByNameForUpdate(collectionName)
+                        .orElseThrow(() -> new NoSuchElementException("Collection not found"));
+                validateCollectionWriteAccess(collection);
+                if(metadataRepository.findByCollectionIdAndFileName(collection.getId(), filePath).isPresent()
+                        || folderRepository.findByCollectionIdAndPath(collection.getId(), filePath).isPresent())
+                    throw new DataIntegrityViolationException("File or folder already exists");
+                String parentPath = filePath.contains("/") ? filePath.substring(0, filePath.lastIndexOf("/")) : "";
+                metadata.setFolder(getOrCreateFolder(collection, parentPath));
                 metadataRepository.saveAndFlush(metadata);
                 sendTelemetryEvent("file-upload", Map.of(
                                 "userId", getUserId(),
@@ -1141,7 +1192,185 @@ public class FileService {
         }
     }
 
+    private String validateFilePath(String path) {
+        if(path == null || path.isBlank())
+            throw new IllegalArgumentException("Path is required");
+        String normalized = path.replace("\\", "/");
+        if(normalized.startsWith("/") || normalized.matches("^[A-Za-z]:.*")
+                || normalized.chars().anyMatch(character -> character < 32 || character == 127)
+                || normalized.getBytes(StandardCharsets.UTF_8).length > 1024)
+            throw new IllegalArgumentException("Invalid path");
+        for(String segment : normalized.split("/", -1)) {
+            if(segment.isBlank() || segment.equals(".") || segment.equals(".."))
+                throw new IllegalArgumentException("Invalid path");
+        }
+        return normalized;
+    }
+
+    private Folder resolveFolder(Collection collection, String path) {
+        if(path == null || path.isEmpty())
+            return null;
+        return folderRepository.findByCollectionIdAndPath(collection.getId(), validateFilePath(path))
+                .orElseThrow(() -> new NoSuchElementException("Folder not found"));
+    }
+
+    private Folder getOrCreateFolder(Collection collection, String path) {
+        if(path.isEmpty())
+            return null;
+        Folder parent = null;
+        String currentPath = "";
+        for(String segment : path.split("/")) {
+            currentPath = currentPath.isEmpty() ? segment : currentPath + "/" + segment;
+            if(metadataRepository.findByCollectionIdAndFileName(collection.getId(), currentPath).isPresent())
+                throw new DataIntegrityViolationException("A file already exists at the folder path");
+            Optional<Folder> existing = folderRepository.findByCollectionIdAndPath(collection.getId(), currentPath);
+            parent = existing.isPresent() ? existing.get() : folderRepository.save(new Folder(collection, parent, currentPath));
+        }
+        return parent;
+    }
+
+    private void collectFolderDownload(Collection collection, Folder folder,
+            List<Metadata> metadata, List<String> folderPaths) {
+        folderPaths.add(folder.getPath());
+        metadata.addAll(metadataRepository.findByCollectionIdAndFolderId(collection.getId(), folder.getId()));
+        for(Folder child : folderRepository.findByCollectionIdAndParentId(collection.getId(), folder.getId()))
+            collectFolderDownload(collection, child, metadata, folderPaths);
+    }
+
+    private void deleteFolderContents(Collection collection, Folder folder) {
+        for(Folder child : folderRepository.findByCollectionIdAndParentId(collection.getId(), folder.getId()))
+            deleteFolderContents(collection, child);
+        for(Metadata metadata : metadataRepository.findByCollectionIdAndFolderId(collection.getId(), folder.getId())) {
+            FileDeletion deletion = fileDeletionRepository.save(new FileDeletion(
+                    collection.getId(), metadata.getFileName(), metadata.getFileUUID()));
+            metadataRepository.delete(metadata);
+            applicationEventPublisher.publishEvent(deletion);
+        }
+        metadataRepository.flush();
+        folderRepository.delete(folder);
+        folderRepository.flush();
+    }
+
+    @Transactional(readOnly = true)
+    public ResponseEntity<?> getFolderContents(String collectionName, String folderPath) {
+        LOGGER.info("Attempting to get folder contents");
+        try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            Collection collection = collectionRepository.findByName(collectionName)
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
+            validateCollectionAccess(collection);
+            Folder folder = resolveFolder(collection, folderPath);
+            UUID folderId = folder == null ? null : folder.getId();
+            List<String> folders = folderRepository.findByCollectionIdAndParentId(collection.getId(), folderId)
+                    .stream().map(Folder::getPath).toList();
+            List<String> files = metadataRepository.findByCollectionIdAndFolderId(collection.getId(), folderId)
+                    .stream().map(Metadata::getFileName).toList();
+            return ResponseEntity.ok(Map.of("folders", folders, "files", files));
+        } catch(AccessDeniedException ex) {
+            LOGGER.error("Failed to get folder contents: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to get folder contents: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to get folder contents: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get folder contents: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Folder operation failed"));
+        }
+    }
+
+    @Transactional(readOnly = false)
+    public ResponseEntity<?> createFolder(String collectionName, String folderPath) {
+        LOGGER.info("Attempting to create folder");
+        try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            String path = validateFilePath(folderPath);
+            Collection collection = collectionRepository.findByNameForUpdate(collectionName)
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
+            validateCollectionWriteAccess(collection);
+            getOrCreateFolder(collection, path);
+            LOGGER.info("Folder successfully created");
+            return ResponseEntity.ok("Folder successfully created");
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to create folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to create folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to create folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(DataIntegrityViolationException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to create folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(409).body(new ErrorResponse("File or folder already exists"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to create folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Folder operation failed"));
+        }
+    }
+
+    @Transactional(readOnly = false)
+    public ResponseEntity<?> deleteFolder(String collectionName, String folderPath) {
+        LOGGER.info("Attempting to delete folder");
+        try {
+            if(collectionName == null || collectionName.isBlank())
+                throw new IllegalArgumentException("Collection name is required");
+            String path = validateFilePath(folderPath);
+            Collection collection = collectionRepository.findByNameForUpdate(collectionName)
+                    .orElseThrow(() -> new NoSuchElementException("Collection not found"));
+            validateCollectionWriteAccess(collection);
+            deleteFolderContents(collection, resolveFolder(collection, path));
+            LOGGER.info("Folder successfully deleted");
+            return ResponseEntity.ok("Folder and contents successfully deleted");
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(DataIntegrityViolationException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(409).body(new ErrorResponse("File or folder already exists"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete folder: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Folder operation failed"));
+        }
+    }
+
     private void deleteCollectionAndFiles(Collection collection) {
+        for(Folder folder : folderRepository.findByCollectionIdAndParentId(collection.getId(), null))
+            deleteFolderContents(collection, folder);
         LOGGER.debug("Queueing all files in collection for deletion");
         for(Metadata metadata : collection.getMetadataList()) {
             FileDeletion fileDeletion = fileDeletionRepository.save(new FileDeletion(
@@ -1328,6 +1557,8 @@ public class FileService {
                 || normalizedName.contains("\0"))
             throw new RuntimeException("Invalid file name for ZIP download");
 
+        validateFilePath(normalizedName);
+        String folderPrefix = normalizedName.substring(0, normalizedName.lastIndexOf("/") + 1);
         String zipEntryName = normalizedName.substring(normalizedName.lastIndexOf("/") + 1);
 
         if(zipEntryName.isBlank() || zipEntryName.equals(".") || zipEntryName.equals(".."))
@@ -1343,13 +1574,13 @@ public class FileService {
         }
 
         int index = 1;
-        while(usedZipEntryNames.contains(zipEntryName)) {
+        while(usedZipEntryNames.contains(folderPrefix + zipEntryName)) {
             zipEntryName = name + " (" + index + ")" + extension;
             index++;
         }
 
-        usedZipEntryNames.add(zipEntryName);
-        return zipEntryName;
+        usedZipEntryNames.add(folderPrefix + zipEntryName);
+        return folderPrefix + zipEntryName;
     }
 
     private void writeDecryptedFile(Metadata metadata, OutputStream outputStream) throws Exception {

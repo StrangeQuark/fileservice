@@ -215,6 +215,12 @@
 							"key": "collectionName",
 							"value": "testCollection",
 							"type": "text"
+						},
+						{
+							"key": "relativePath",
+							"value": "Photos/Holidays/example.txt",
+							"type": "text",
+							"disabled": true
 						}
 					]
 				},
@@ -655,6 +661,127 @@
 				}
 			},
 			"response": []
-		}
-	]
+		},
+{
+        "name": "Get Folder",
+        "request": {
+            "auth": {
+                "type": "bearer",
+                "bearer": [
+                    {
+                        "key": "token",
+                        "value": "{{ACCESS_TOKEN}}",
+                        "type": "string"
+                    }
+                ]
+            },
+            "method": "POST",
+            "header": [
+                {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                }
+            ],
+            "body": {
+                "mode": "raw",
+                "raw": "{\n  \"collectionName\": \"testCollection\",\n  \"folderPath\": \"Photos/Empty\"\n}"
+            },
+            "url": "http://localhost:6010/api/file/get-folder"
+        }
+    },
+    {
+        "name": "Create Folder",
+        "request": {
+            "auth": {
+                "type": "bearer",
+                "bearer": [
+                    {
+                        "key": "token",
+                        "value": "{{ACCESS_TOKEN}}",
+                        "type": "string"
+                    }
+                ]
+            },
+            "method": "POST",
+            "header": [
+                {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                }
+            ],
+            "body": {
+                "mode": "raw",
+                "raw": "{\n  \"collectionName\": \"testCollection\",\n  \"folderPath\": \"Photos/Empty\"\n}"
+            },
+            "url": "http://localhost:6010/api/file/create-folder"
+        }
+    },
+    {
+        "name": "Delete Folder",
+        "request": {
+            "auth": {
+                "type": "bearer",
+                "bearer": [
+                    {
+                        "key": "token",
+                        "value": "{{ACCESS_TOKEN}}",
+                        "type": "string"
+                    }
+                ]
+            },
+            "method": "DELETE",
+            "header": [
+                {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                }
+            ],
+            "body": {
+                "mode": "raw",
+                "raw": "{\n  \"collectionName\": \"testCollection\",\n  \"folderPath\": \"Photos/Empty\"\n}"
+            },
+            "url": "http://localhost:6010/api/file/delete-folder"
+        }
+    },
+{
+    "name": "Download Folder",
+    "request": {
+        "auth": {
+            "type": "bearer",
+            "bearer": [
+                {
+                    "key": "token",
+                    "value": "{{ACCESS_TOKEN}}",
+                    "type": "string"
+                }
+            ]
+        },
+        "method": "POST",
+        "header": [],
+        "url": {
+            "raw": "http://localhost:6010/api/file/downloadAll",
+            "protocol": "http",
+            "host": [
+                "localhost"
+            ],
+            "port": "6010",
+            "path": [
+                "api",
+                "file",
+                "downloadAll"
+            ]
+        },
+        "body": {
+            "mode": "raw",
+            "raw": "{\n    \"collectionName\": \"testCollection\",\n    \"folderPath\": \"Projects/MSINIT\"\n}",
+            "options": {
+                "raw": {
+                    "language": "json"
+                }
+            }
+        }
+    },
+    "response": []
+}
+]
 }

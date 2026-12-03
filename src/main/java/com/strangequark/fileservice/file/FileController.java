@@ -27,7 +27,7 @@ public class FileController {
 
     @PostMapping("/downloadAll")
     public ResponseEntity<StreamingResponseBody> downloadAllFiles(@RequestBody FileRequest fileRequest) {
-        return fileService.downloadAllFiles(fileRequest.getCollectionName());
+        return fileService.downloadAllFiles(fileRequest.getCollectionName(), fileRequest.getFolderPath());
     }
 
     @GetMapping("/stream")
@@ -36,8 +36,24 @@ public class FileController {
     }
 
     @PostMapping("/upload")
-    public ResponseEntity<?> uploadFile(@RequestParam("file") MultipartFile file, @RequestParam String collectionName) {
-        return fileService.uploadFile(file, collectionName);
+    public ResponseEntity<?> uploadFile(@RequestParam("file") MultipartFile file, @RequestParam String collectionName,
+            @RequestParam(required = false) String relativePath) {
+        return fileService.uploadFile(file, collectionName, relativePath);
+    }
+
+    @PostMapping("/get-folder")
+    public ResponseEntity<?> getFolderContents(@RequestBody FileRequest fileRequest) {
+        return fileService.getFolderContents(fileRequest.getCollectionName(), fileRequest.getFolderPath());
+    }
+
+    @PostMapping("/create-folder")
+    public ResponseEntity<?> createFolder(@RequestBody FileRequest fileRequest) {
+        return fileService.createFolder(fileRequest.getCollectionName(), fileRequest.getFolderPath());
+    }
+
+    @DeleteMapping("/delete-folder")
+    public ResponseEntity<?> deleteFolder(@RequestBody FileRequest fileRequest) {
+        return fileService.deleteFolder(fileRequest.getCollectionName(), fileRequest.getFolderPath());
     }
 
     @PostMapping("/new-collection")
