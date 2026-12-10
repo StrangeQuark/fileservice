@@ -61,11 +61,11 @@ public class Metadata {
     }
 
     @Convert(converter = StringEncryptDecryptConverter.class)
-    @Column(nullable = false)
+    @Column(nullable = false, length = 2048)
     private String fileUUID;
 
     @Convert(converter = StringEncryptDecryptConverter.class)
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "TEXT")
     private String fileType;
 
     @Convert(converter = LongEncryptDecryptConverter.class)

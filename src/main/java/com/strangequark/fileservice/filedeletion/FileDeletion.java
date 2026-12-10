@@ -32,7 +32,7 @@ public class FileDeletion {
     @Convert(converter = StringEncryptDecryptConverter.class)
     private String fileName;
 
-    @Column(name = "file_uuid", nullable = false)
+    @Column(name = "file_uuid", nullable = false, length = 2048)
     @Convert(converter = StringEncryptDecryptConverter.class)
     private String fileUUID;
 
