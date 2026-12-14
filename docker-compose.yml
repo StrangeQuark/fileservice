@@ -5,7 +5,7 @@ services:
       - shared-network
       - filedb-network
     ports:
-      - "6010:6010"
+      - "${SERVER_PORT}:${SERVER_PORT}"
     container_name: file-service
     restart: unless-stopped
     read_only: true
@@ -57,7 +57,7 @@ services:
       - AUTHSERVICE_INTEGRATION=${AUTHSERVICE_INTEGRATION}
       - TELEMETRYSERVICE_INTEGRATION=${TELEMETRYSERVICE_INTEGRATION}
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:6010/api/file/health" ]
+      test: [ "CMD", "curl", "-f", "http://localhost:${SERVER_PORT}/api/file/health" ]
       interval: 10s
       timeout: 5s
       retries: 20
